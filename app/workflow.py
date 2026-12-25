@@ -170,8 +170,11 @@ def run_unified_workflow(archive: bytes, dependencies: list[dict], finding_index
                     report["status"] = "tests_failed_or_inconclusive"
                     report["reason"] = "Patch did not pass the isolated regression-test stage"
                 else:
-                    _apply_for_verification(root, patch)
-                    fresh = run_semgrep(root, settings)
+                    verify_root = Path(tmp) / "verification-source"
+                    verify_root.mkdir()
+                    _extract(archive, verify_root)
+                    _apply_for_verification(verify_root, patch)
+                    fresh = run_semgrep(verify_root, settings)
                     comparison = compare_findings(initial["findings"], fresh["findings"])
                     if fresh["errors"]:
                         comparison["verdict"] = "inconclusive"
