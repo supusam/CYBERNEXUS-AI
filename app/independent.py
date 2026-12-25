@@ -62,13 +62,13 @@ def run_independent_engines(root: Path, timeout: int = 120) -> dict:
     active=[e for e in engines if e["status"]=="completed"]
     return {"engines":engines,"completed_engine_count":len(active),
             "findings":[{"engine":e["engine"],**f} for e in active for f in e["findings"]],
-            "status":"completed" if active else "inconclusive",
+            "status":"completed" if len(active) >= 2 else "inconclusive",
             "note":"Bandit and Trivy are distinct from Semgrep. Not-applicable or unavailable engines are disclosed."}
 
 def compare_independent(baseline: dict, patched: dict) -> dict:
     if baseline["status"]!="completed" or patched["status"]!="completed":
         return {"verdict":"inconclusive","baseline":baseline,"patched":patched,
-                "reason":"At least one independent verification pass had no completed engine"}
+                "reason":"Both Bandit and Trivy must complete on baseline and patched workspaces"}
     base={e["engine"]:e for e in baseline["engines"] if e["status"]=="completed"}
     after={e["engine"]:e for e in patched["engines"] if e["status"]=="completed"}
     common=set(base)&set(after)
