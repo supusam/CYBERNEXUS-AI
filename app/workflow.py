@@ -196,7 +196,7 @@ def run_unified_workflow(archive: bytes, dependencies: list[dict], finding_index
                     comparison["tool_version"] = fresh["version"]
                     comparison["scan_errors"] = fresh["errors"]
                     comparison["verification_scope"] = "fresh post-patch Semgrep scan in a separate clean workspace"
-                    comparison["independent_engine"] = True
+                    comparison["independent_engine"] = independent_comparison.get("independent_engine", False)
                     comparison["independent_engines"] = independent_comparison
                     report["stages"]["independent_verification"] = comparison
                     if comparison["verdict"] == "fixed" and independent_comparison["verdict"] == "pass":
