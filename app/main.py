@@ -18,6 +18,7 @@ from .security import ScopeError, require_safe_archive_path
 from .verify import compare_findings
 from .zap import ZapError, run_zap_baseline
 from .workflow import router as workflow_router
+from .independent import run_independent_engines, compare_independent
 from .auth import router as auth_router
 
 settings = get_settings()
@@ -68,6 +69,7 @@ class PatchDraftRequest(BaseModel):
 
 class VerificationRequest(BaseModel):
     baseline_findings: list[dict] = Field(max_length=5000)
+    baseline_independent_engines: dict | None = None
 
 @app.get("/health")
 def health():
@@ -163,23 +165,48 @@ async def verify_source(
             root = Path(tmp)
             extract_source_zip(content, root)
             fresh = run_semgrep(root, settings)
+            independent_fresh = run_independent_engines(root, settings.semgrep_timeout_seconds)
     except ScannerError as exc:
         raise HTTPException(422, str(exc))
-    comparison = compare_findings(payload.baseline_findings, fresh["findings"])
-    comparison["tool"] = fresh["tool"]
-    comparison["tool_version"] = fresh["version"]
-    comparison["scan_errors"] = fresh["errors"]
-    comparison["archive_sha256"] = hashlib.sha256(content).hexdigest()
+    semgrep_comparison = compare_findings(payload.baseline_findings, fresh["findings"])
+    semgrep_comparison["tool"] = fresh["tool"]
+    semgrep_comparison["tool_version"] = fresh["version"]
+    semgrep_comparison["scan_errors"] = fresh["errors"]
     if fresh["errors"]:
-        comparison["verdict"] = "inconclusive"
-    record_event("independent_source_verification", {
-        "verdict": comparison["verdict"],
-        "fixed": len(comparison["fixed"]),
-        "unresolved": len(comparison["unresolved"]),
-        "new_findings": len(comparison["new_findings"]),
-        "archive_sha256": comparison["archive_sha256"],
+        semgrep_comparison["verdict"] = "inconclusive"
+
+    if payload.baseline_independent_engines is None:
+        independent_comparison = {
+            "verdict": "inconclusive",
+            "reason": "baseline_independent_engines is required; a fresh Semgrep scan alone is not independent verification",
+            "patched": independent_fresh,
+        }
+    else:
+        independent_comparison = compare_independent(
+            payload.baseline_independent_engines, independent_fresh
+        )
+
+    result = {
+        "verdict": (
+            "verified"
+            if semgrep_comparison["verdict"] == "fixed" and independent_comparison["verdict"] == "pass"
+            else "inconclusive" if semgrep_comparison["verdict"] == "inconclusive" or independent_comparison["verdict"] == "inconclusive"
+            else "blocked"
+        ),
+        "semgrep_verification": semgrep_comparison,
+        "independent_verification": independent_comparison,
+        "independent_engines": independent_fresh,
+        "archive_sha256": hashlib.sha256(content).hexdigest(),
+        "verification_method": "Semgrep plus Bandit and/or Trivy, compared against supplied baseline snapshots",
+    }
+    record_event("multi_engine_source_verification", {
+        "verdict": result["verdict"],
+        "semgrep_verdict": semgrep_comparison["verdict"],
+        "independent_verdict": independent_comparison["verdict"],
+        "archive_sha256": result["archive_sha256"],
+        "independent_engines_completed": independent_fresh["completed_engine_count"],
     }, settings.audit_dir)
-    return comparison
+    return result
 
 @app.get("/audit/events")
 def audit_events(limit: int = 100, x_api_key: str | None = Header(default=None)):
