@@ -20,6 +20,7 @@ from .patching import PatchError, test_patch_in_docker
 from .scanners import ScannerError, run_semgrep
 from .security import ScopeError, require_safe_archive_path
 from .verify import compare_findings
+from .zap import ZapError, run_zap_baseline
 
 router = APIRouter(tags=["unified-workflow"])
 settings = get_settings()
@@ -109,7 +110,7 @@ def _osv_results(dependencies: list[dict]) -> list[dict]:
     return results
 
 
-def run_unified_workflow(archive: bytes, dependencies: list[dict], finding_index: int) -> dict:
+def run_unified_workflow(archive: bytes, dependencies: list[dict], finding_index: int, zap_target: str | None = None) -> dict:
     workflow_id = str(uuid4())
     created = datetime.now(timezone.utc).isoformat()
     archive_hash = hashlib.sha256(archive).hexdigest()
@@ -136,6 +137,11 @@ def run_unified_workflow(archive: bytes, dependencies: list[dict], finding_index
             "finding_count": len(initial["findings"]), "errors": initial["errors"],
         }
         report["baseline_findings"] = initial["findings"]
+        if zap_target:
+            try:
+                report["stages"]["authorized_web_scan"] = run_zap_baseline(zap_target, settings)
+            except (ZapError, ScopeError) as exc:
+                report["stages"]["authorized_web_scan"] = {"status": "failed", "error": str(exc)}
         if initial["errors"]:
             report["status"] = "inconclusive"
             report["reason"] = "Initial Semgrep scan returned errors"
@@ -210,6 +216,7 @@ async def workflow_run(
     source_zip: UploadFile = File(...),
     finding_index: int = Form(0, ge=0),
     dependencies_json: str = Form("[]"),
+    zap_target: str | None = Form(None),
     x_api_key: str | None = Header(default=None),
 ):
     _authorize(x_api_key)
@@ -223,8 +230,8 @@ async def workflow_run(
         for item in dependencies:
             if not isinstance(item, dict) or any(not str(item.get(k, "")).strip() for k in ("name", "version", "ecosystem")):
                 raise ValueError("Each dependency requires name, version, and ecosystem")
-        return run_unified_workflow(archive, dependencies, finding_index)
-    except (ScannerError, PatchDraftError, PatchError, OSVError, ValueError, ScopeError, RuntimeError) as exc:
+        return run_unified_workflow(archive, dependencies, finding_index, zap_target)
+    except (ScannerError, PatchDraftError, PatchError, OSVError, ZapError, ValueError, ScopeError, RuntimeError) as exc:
         raise HTTPException(422, str(exc)) from exc
 
 
