@@ -1,10 +1,10 @@
 # CYBERNEXUS AI
 
-**Defensive security analysis, remediation testing, and audit evidence.**
+**Defensive security analysis, remediation testing, human approval gates, and audit evidence.**
 
-CYBERNEXUS AI is a self-hostable FastAPI beta combining source-code scanning, dependency vulnerability lookup, authorized baseline web scanning, AI-assisted patch drafting, isolated patch testing, and timestamped audit events.
+CYBERNEXUS AI v1.0 is a self-hostable FastAPI platform combining source-code scanning, dependency vulnerability lookup, authorized baseline web scanning, AI-assisted patch drafting, isolated patch testing, fresh post-patch verification, human approval recording, and timestamped audit events.
 
-## Implemented capabilities
+## v1.0 unified workflow\n\nThe new workflow endpoint coordinates the remediation lifecycle in one run:\n\n1. Scan the uploaded source archive with Semgrep and capture the baseline findings.\n2. Query OSV for each explicitly supplied package name, exact version, and ecosystem.\n3. Select a finding and ask the configured AI model for a minimal unified diff.\n4. Apply the proposed diff and run the allowed Python pytest command in the isolated Docker patch runner.\n5. Re-apply the diff in a separate temporary workspace and perform a fresh Semgrep scan; compare baseline and fresh findings.\n6. Persist a JSON report and hash-chained audit events with UTC timestamps and source/patch SHA-256 digests.\n7. If tests pass and verification reports no unresolved or new findings, a named human approver can record approval using the exact decision phrase. This records approval only; this API does not deploy code.\n\n### Unified workflow API\n\n- `POST /workflow/run` — multipart fields: `source_zip` (ZIP), `finding_index` (zero-based, default `0`), and `dependencies_json` (JSON array, default `[]`). Requires Semgrep, Docker patch runner, and an OpenAI-compatible API key for the complete path.\n- `GET /workflow/{workflow_id}/report` — retrieve the persisted workflow report.\n- `POST /workflow/{workflow_id}/approve` — JSON body `{"approver":"Reviewer name","decision":"APPROVE FOR DEPLOYMENT"}`. Approval is blocked unless regression tests pass and the fresh verification verdict is `fixed`. Approval never triggers deployment.\n\n**Verification terminology:** v1.0 performs a fresh post-patch Semgrep run in a separate workspace. It is a fresh verification pass, but not a different independent scanning engine (`independent_engine: false`). Do not treat it as proof that all vulnerabilities are absent.\n\n## Implemented capabilities
 
 | Capability | Status |
 |---|---|
@@ -14,7 +14,7 @@ CYBERNEXUS AI is a self-hostable FastAPI beta combining source-code scanning, de
 | OWASP ZAP baseline scan | Implemented; ZAP baseline script required |
 | AI-assisted patch drafting | Implemented; requires an OpenAI-compatible API key |
 | Patch application and Python regression tests in Docker | Implemented; requires patch runner image |
-| Automated independent post-patch Semgrep/OSV/ZAP verification | Not yet orchestrated |
+| Unified scan-to-approval workflow | Implemented; see verification limitation below |
 | UTC timestamped hash-chained audit events | Implemented |
 | Production deployment hardening | Requires operator configuration and review |
 
@@ -95,10 +95,10 @@ The included tests cover basic validation. Integration tests require Semgrep, Do
 
 ## Known limitations / next release gates
 
-- Independent post-patch Semgrep re-scan and finding-to-finding verification are not yet wired into one automatic workflow.
+- The v1.0 verification stage re-runs Semgrep in a separate workspace, but it uses the same scanner engine and ruleset rather than a distinct independent engine. Multi-engine verification remains a release gate.
 - Dependency checks currently accept explicit package/version/ecosystem tuples; automatic parsing of every lockfile format is not included.
 - Patch test image includes Python and pytest only. Projects requiring extra dependencies need a reviewed, prebuilt test image.
-- Persistent job queues, multi-user roles, signed report exports, audit retention controls, and production security review remain future work.
+- Persistent job queues, multi-user roles, signed report exports, audit retention controls, a deployment adapter, and production security review remain future work.
 
 ## Responsible use
 
