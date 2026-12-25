@@ -17,9 +17,10 @@ from .scanners import ScannerError, run_semgrep
 from .security import ScopeError, require_safe_archive_path
 from .verify import compare_findings
 from .zap import ZapError, run_zap_baseline
+from .workflow import router as workflow_router
 
 settings = get_settings()
-app = FastAPI(title="CYBERNEXUS AI", version="0.8.0", description="Defensive security analysis and controlled remediation verification")
+app = FastAPI(title="CYBERNEXUS AI", version="1.0.0", description="Defensive security analysis and controlled remediation verification")
 
 def authorize(api_key: str | None) -> None:
     if settings.api_token and not hmac.compare_digest(api_key or "", settings.api_token):
@@ -187,3 +188,6 @@ def audit_events(limit: int = 100, x_api_key: str | None = Header(default=None))
         return {"events": []}
     lines = path.read_text(encoding="utf-8").splitlines()[-max(1, min(limit, 1000)):]
     return {"events": [json.loads(line) for line in lines]}
+
+
+app.include_router(workflow_router)
