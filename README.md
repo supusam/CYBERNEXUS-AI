@@ -53,6 +53,7 @@ docker build -f Dockerfile.patch -t cybernexus-patch-runner:latest .
 - `POST /scan/zap` — ZAP baseline scan of an allowlisted HTTP(S) target.
 - `POST /patch/draft` — AI proposes a unified diff; it is not automatically applied.
 - `POST /patch/test` — source ZIP + unified diff + Python pytest command; applies and tests the patch in disposable Docker containers with networking disabled.
+- `POST /verify/source` — fresh Semgrep run compared with supplied baseline findings; reports fixed, unresolved, and new findings.
 - `GET /audit/events` — recent audit records.
 
 If `API_TOKEN` is configured, protected endpoints require the `X-API-Key` header.
