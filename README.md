@@ -63,7 +63,7 @@ python scripts/generate_signing_key.py
 
 Set `REPORT_SIGNING_PRIVATE_KEY_PATH=./data/keys/report-ed25519-private.pem`. The generated `data/keys` files are local secrets and must never be committed. Keep the private key in a secrets manager or protected host volume in production. Pin the public key independently; do not trust a public key merely because it is embedded in an exported envelope.
 
-The signed endpoint returns the canonical report, SHA-256 digest, Ed25519 signature, and public key. Verify it with the pinned public key:
+The signed endpoint first validates the complete append-only audit hash chain, then returns the canonical report, full audit chain, SHA-256 digest, Ed25519 signature, and public key. If the audit log is malformed or tampered with, signing is refused. The public key embedded in the envelope is informational; verify with the separately pinned trusted public key. Verify it with the pinned public key:
 
 ```bash
 python scripts/verify_signed_report.py signed-report.json --public-key data/keys/report-ed25519-public.pem
@@ -102,6 +102,7 @@ Install Trivy separately to enable the second independent engine for non-Python 
 - `POST /workflow/{workflow_id}/approve`
 - `POST /scan/source`, `POST /scan/dependencies`, `POST /scan/zap`
 - `POST /patch/draft`, `POST /patch/test`
+- `POST /verify/source` (requires Semgrep baseline findings and `baseline_independent_engines` snapshots; Semgrep-only requests are explicitly inconclusive)
 - `GET /audit/events`
 
 ## Safety boundaries and limitations
