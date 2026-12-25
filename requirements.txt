@@ -5,3 +5,5 @@ pydantic-settings>=2.4,<3
 python-multipart>=0.0.9,<1
 pytest>=8,<9
 semgrep>=1.90,<2
+bandit>=1.7.9,<2
+cryptography>=43,<47
