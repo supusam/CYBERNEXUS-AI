@@ -1,28 +1,77 @@
 # CYBERNEXUS AI
 
-**Defensive security analysis, remediation testing, human approval gates, and audit evidence.**
+**Defensive scan → identify → propose fix → test → independently verify → audit workflow.**
 
-CYBERNEXUS AI v1.0 is a self-hostable FastAPI platform combining source-code scanning, dependency vulnerability lookup, authorized baseline web scanning, AI-assisted patch drafting, isolated patch testing, fresh post-patch verification, human approval recording, and timestamped audit events.
+CYBERNEXUS AI is a self-hostable FastAPI platform for authorized security analysis and controlled remediation. Human approval is required before any deployment decision; this application does not deploy code.
 
-## v1.0 unified workflow\n\nThe new workflow endpoint coordinates the remediation lifecycle in one run:\n\n1. Scan the uploaded source archive with Semgrep and capture the baseline findings.\n2. Query OSV for each explicitly supplied package name, exact version, and ecosystem.\n3. Select a finding and ask the configured AI model for a minimal unified diff.\n4. Apply the proposed diff and run the allowed Python pytest command in the isolated Docker patch runner.\n5. Re-apply the diff in a separate temporary workspace and perform a fresh Semgrep scan; compare baseline and fresh findings.\n6. Persist a JSON report and hash-chained audit events with UTC timestamps and source/patch SHA-256 digests.\n7. If tests pass and verification reports no unresolved or new findings, a named human approver can record approval using the exact decision phrase. This records approval only; this API does not deploy code.\n\n### Unified workflow API\n\n- `POST /workflow/run` — multipart fields: `source_zip` (ZIP), `finding_index` (zero-based, default `0`), and `dependencies_json` (JSON array, default `[]`), and optional `zap_target` (authorized HTTP(S) URL restricted by `ZAP_ALLOWED_HOSTS`). Requires Semgrep, Docker patch runner, and an OpenAI-compatible API key for the complete path.\n- `GET /workflow/{workflow_id}/report` — retrieve the persisted workflow report.\n- `POST /workflow/{workflow_id}/approve` — JSON body `{"approver":"Reviewer name","decision":"APPROVE FOR DEPLOYMENT"}`. Approval is blocked unless regression tests pass and the fresh verification verdict is `fixed`. Approval never triggers deployment.\n\n**Verification terminology:** v1.0 performs a fresh post-patch Semgrep run in a separate workspace. It is a fresh verification pass, but not a different independent scanning engine (`independent_engine: false`). Do not treat it as proof that all vulnerabilities are absent.\n\n## Implemented capabilities
+## v1.0 security workflow
 
-| Capability | Status |
-|---|---|
-| FastAPI service and interactive API docs | Implemented |
-| Semgrep multi-language source scanning | Implemented; Semgrep package/ruleset required |
-| OSV package/version/ecosystem lookup | Implemented |
-| OWASP ZAP baseline scan | Implemented; ZAP baseline script required |
-| AI-assisted patch drafting | Implemented; requires an OpenAI-compatible API key |
-| Patch application and Python regression tests in Docker | Implemented; requires patch runner image |
-| Unified scan-to-approval workflow | Implemented; see verification limitation below |
-| UTC timestamped hash-chained audit events | Implemented |
-| Production deployment hardening | Requires operator configuration and review |
+1. Semgrep scans the submitted source archive and records baseline findings.
+2. OSV checks explicitly supplied package name, version, and ecosystem tuples.
+3. An AI model proposes a minimal unified diff.
+4. A disposable Docker runner applies the patch and runs the permitted Python pytest command with networking disabled.
+5. A fresh Semgrep scan is combined with independent verification using Bandit (Python) and Trivy (when installed). Baseline and patched snapshots are compared. If no independent engine completes both passes, the result is `inconclusive` and approval is blocked.
+6. The report stores source and patch hashes, timestamps, engine results, and maker/checker identities.
+7. A separate authenticated approver must approve the workflow. The creator cannot approve their own workflow. Approval records a decision only; deployment remains external and manual.
+8. Reports can be exported with an Ed25519 digital signature.
 
-This is a functional beta, not a certified or production-hardened security product.
+**Independent verification scope:** Bandit and Trivy are distinct engines from Semgrep. Bandit applies to Python files; Trivy is optional and must be installed separately. A verification `pass` means no new findings from the same independent engine(s) across baseline and patched workspaces; it does not prove the code is vulnerability-free. Existing findings remain visible in the report and require review.
+
+## Authentication and maker/checker setup
+
+Set these values in `.env` before using workflow endpoints:
+
+- `AUTH_SECRET`: long, random secret used to authenticate short-lived bearer sessions.
+- `BOOTSTRAP_ADMIN_USERNAME` and `BOOTSTRAP_ADMIN_PASSWORD`: first admin account; password must be at least 12 characters.
+- `AUTH_TOKEN_TTL_SECONDS`: session lifetime (300–86400 seconds).
+
+Login:
+
+```http
+POST /auth/login
+Content-Type: application/json
+
+{"username":"admin","password":"<bootstrap-password>"}
+```
+
+Use the returned `access_token` as `Authorization: Bearer <token>`.
+
+An admin creates separate users with `POST /auth/users`:
+
+```json
+{"username":"security-maker","password":"<strong-password>","role":"maker"}
+{"username":"security-checker","password":"<strong-password>","role":"approver"}
+```
+
+The maker runs `POST /workflow/run`. The checker (a different user ID) approves with `POST /workflow/{workflow_id}/approve` and body:
+
+```json
+{"decision":"APPROVE FOR DEPLOYMENT"}
+```
+
+Workflow report endpoints require authentication:
+- `GET /workflow/{workflow_id}/report`
+- `GET /workflow/{workflow_id}/report/signed`
+
+## Signed audit reports
+
+Install dependencies, then generate an Ed25519 key pair:
+
+```bash
+python scripts/generate_signing_key.py
+```
+
+Set `REPORT_SIGNING_PRIVATE_KEY_PATH=./data/keys/report-ed25519-private.pem`. The generated `data/keys` files are local secrets and must never be committed. Keep the private key in a secrets manager or protected host volume in production. Pin the public key independently; do not trust a public key merely because it is embedded in an exported envelope.
+
+The signed endpoint returns the canonical report, SHA-256 digest, Ed25519 signature, and public key. Verify it with the pinned public key:
+
+```bash
+python scripts/verify_signed_report.py signed-report.json --public-key data/keys/report-ed25519-public.pem
+```
 
 ## Quick start
 
-Requirements: Python 3.12+, Docker (for patch testing), and an internet connection for Semgrep rule packs and OSV lookups.
+Requirements: Python 3.12+, Docker for patch testing, Semgrep, and an internet connection for rule packs and OSV.
 
 ```bash
 git clone https://github.com/supusam/CYBERNEXUS-AI.git
@@ -35,71 +84,41 @@ cp .env.example .env
 uvicorn app.main:app --reload
 ```
 
-Open http://127.0.0.1:8000/docs.
-
-For DAST, install OWASP ZAP and ensure `zap-baseline.py` is on PATH. Configure `ZAP_ALLOWED_HOSTS` with exact authorized hostnames.
-
-Build the isolated patch-test image:
+Build the disposable patch runner:
 
 ```bash
 docker build -f Dockerfile.patch -t cybernexus-patch-runner:latest .
 ```
 
-## API
+Install Trivy separately to enable the second independent engine for non-Python and dependency/configuration findings. Bandit is installed through `requirements.txt`.
 
-- `GET /health` — service health.
-- `POST /scan/source` — multipart ZIP source archive; runs Semgrep.
-- `POST /scan/dependencies` — JSON list of package name, exact version, and OSV ecosystem.
-- `POST /scan/zap` — ZAP baseline scan of an allowlisted HTTP(S) target.
-- `POST /patch/draft` — AI proposes a unified diff; it is not automatically applied.
-- `POST /patch/test` — source ZIP + unified diff + Python pytest command; applies and tests the patch in disposable Docker containers with networking disabled.
-- `POST /verify/source` — fresh Semgrep run compared with supplied baseline findings; reports fixed, unresolved, and new findings.
-- `GET /audit/events` — recent audit records.
+## API overview
 
-If `API_TOKEN` is configured, protected endpoints require the `X-API-Key` header.
+- `GET /health`
+- `POST /auth/login`, `POST /auth/users`
+- `POST /workflow/run`
+- `GET /workflow/{workflow_id}/report`
+- `GET /workflow/{workflow_id}/report/signed`
+- `POST /workflow/{workflow_id}/approve`
+- `POST /scan/source`, `POST /scan/dependencies`, `POST /scan/zap`
+- `POST /patch/draft`, `POST /patch/test`
+- `GET /audit/events`
 
-Example dependency request:
+## Safety boundaries and limitations
 
-```json
-{
-  "dependencies": [
-    {"name": "requests", "version": "2.31.0", "ecosystem": "PyPI"},
-    {"name": "lodash", "version": "4.17.20", "ecosystem": "npm"}
-  ]
-}
-```
+- ZAP baseline scans are restricted to configured authorized hostnames; active scanning is not exposed.
+- Source archives are treated as untrusted input and path traversal is rejected.
+- Patch testing uses a disposable Docker environment with networking disabled and constrained privileges.
+- AI output is an untrusted proposal, never proof of remediation.
+- Maker/checker approval is an application-level control. Protect `AUTH_SECRET`, bootstrap credentials, database files, signing keys, and the host.
+- Ed25519 report signatures establish integrity and signer-key possession. They do not establish that scanner findings are complete or that remediation is safe.
+- This is a security engineering beta, not a certified or production-hardened product. Perform independent penetration testing, secrets management, backup/retention design, and deployment hardening before production use.
 
-## Configuration
-
-Copy `.env.example` to `.env`. Set a long random `API_TOKEN` before exposing the API. Set `OPENAI_API_KEY` to enable patch drafting. Configure `ZAP_ALLOWED_HOSTS` to exact hostnames you are authorized to test.
-
-Never commit `.env`, credentials, source archives, or customer data.
-
-## Safety boundaries
-
-- Only scan targets explicitly listed in `ZAP_ALLOWED_HOSTS`.
-- Target URLs must use HTTP or HTTPS and resolve to globally routable or loopback addresses. Keep the allowlist narrow; do not put third-party systems in it without written authorization.
-- ZAP baseline mode is used; active scanning is not exposed by this beta.
-- Patch tests run with Docker networking disabled, read-only container root, dropped capabilities, no-new-privileges, process/memory/CPU limits, and a disposable workspace.
-- Only Python pytest commands are enabled by the patch test API.
-- Proposed patches require human review. The service does not deploy code or modify production.
-- AI output is a suggestion, not proof of remediation.
-
-## Run tests
+## Tests
 
 ```bash
+python -m compileall -q app tests scripts
 pytest -q
 ```
 
-The included tests cover basic validation. Integration tests require Semgrep, Docker, ZAP, and external OSV/API connectivity. CI runs the unit tests and Python compilation checks.
-
-## Known limitations / next release gates
-
-- The v1.0 verification stage re-runs Semgrep in a separate workspace, but it uses the same scanner engine and ruleset rather than a distinct independent engine. Multi-engine verification remains a release gate.
-- Dependency checks currently accept explicit package/version/ecosystem tuples; automatic parsing of every lockfile format is not included.
-- Patch test image includes Python and pytest only. Projects requiring extra dependencies need a reviewed, prebuilt test image.
-- Persistent job queues, multi-user roles, signed report exports, audit retention controls, a deployment adapter, and production security review remain future work.
-
-## Responsible use
-
-For defensive engineering and explicitly authorized testing only. Operators are responsible for obtaining permission, setting scope, and handling source code and findings securely.
+For defensive engineering and explicitly authorized testing only.
