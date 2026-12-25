@@ -50,7 +50,7 @@ def test_patch_in_docker(archive: bytes, patch: str, test_command: list[str], se
         patch_file.write_text(patch, encoding="utf-8")
         digest = hashlib.sha256(patch.encode()).hexdigest()
         common = [docker, "run", "--rm", "--network", "none", "--read-only", "--tmpfs", "/tmp:rw,noexec,nosuid,size=128m", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "128", "--memory", "1g", "--cpus", "1"]
-        apply_cmd = common + ["-v", f"{root}:/workspace:rw", "-v", f"{patch_file}:/tmp/change.patch:ro", "-w", "/workspace", settings.patch_test_image, "sh", "-lc", "git apply --check /tmp/change.patch && git apply /tmp/change.patch"]
+        apply_cmd = common + ["-v", f"{root}:/workspace:rw", "-v", f"{patch_file}:/tmp/change.patch:ro", "-w", "/workspace", settings.patch_test_image, "sh", "-lc", "git init -q && git apply --check /tmp/change.patch && git apply /tmp/change.patch"]
         try:
             apply = subprocess.run(apply_cmd, capture_output=True, text=True, timeout=settings.patch_timeout_seconds, check=False)
         except subprocess.TimeoutExpired:
