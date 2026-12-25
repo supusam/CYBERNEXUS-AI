@@ -21,6 +21,9 @@ from .scanners import ScannerError, run_semgrep
 from .security import ScopeError, require_safe_archive_path
 from .verify import compare_findings
 from .zap import ZapError, run_zap_baseline
+from .auth import current_user, require_roles
+from .independent import run_independent_engines, compare_independent
+from .report_signing import signed_envelope
 
 router = APIRouter(tags=["unified-workflow"])
 settings = get_settings()
@@ -110,7 +113,7 @@ def _osv_results(dependencies: list[dict]) -> list[dict]:
     return results
 
 
-def run_unified_workflow(archive: bytes, dependencies: list[dict], finding_index: int, zap_target: str | None = None) -> dict:
+def run_unified_workflow(archive: bytes, dependencies: list[dict], finding_index: int, actor: dict, zap_target: str | None = None) -> dict:
     workflow_id = str(uuid4())
     created = datetime.now(timezone.utc).isoformat()
     archive_hash = hashlib.sha256(archive).hexdigest()
@@ -120,6 +123,7 @@ def run_unified_workflow(archive: bytes, dependencies: list[dict], finding_index
         "updated_at_utc": created,
         "product": "CYBERNEXUS AI",
         "version": "1.0.0",
+        "created_by": {"user_id": actor["user_id"], "username": actor["username"]},
         "status": "started",
         "source_archive_sha256": archive_hash,
         "stages": {},
@@ -137,6 +141,8 @@ def run_unified_workflow(archive: bytes, dependencies: list[dict], finding_index
             "finding_count": len(initial["findings"]), "errors": initial["errors"],
         }
         report["baseline_findings"] = initial["findings"]
+        independent_baseline = run_independent_engines(root, settings.semgrep_timeout_seconds)
+        report["stages"]["independent_baseline"] = independent_baseline
         if zap_target:
             try:
                 report["stages"]["authorized_web_scan"] = run_zap_baseline(zap_target, settings)
@@ -182,15 +188,18 @@ def run_unified_workflow(archive: bytes, dependencies: list[dict], finding_index
                     _apply_for_verification(verify_root, patch)
                     fresh = run_semgrep(verify_root, settings)
                     comparison = compare_findings(initial["findings"], fresh["findings"])
+                    independent_patched = run_independent_engines(verify_root, settings.semgrep_timeout_seconds)
+                    independent_comparison = compare_independent(independent_baseline, independent_patched)
                     if fresh["errors"]:
                         comparison["verdict"] = "inconclusive"
                     comparison["tool"] = fresh["tool"]
                     comparison["tool_version"] = fresh["version"]
                     comparison["scan_errors"] = fresh["errors"]
                     comparison["verification_scope"] = "fresh post-patch Semgrep scan in a separate clean workspace"
-                    comparison["independent_engine"] = False
+                    comparison["independent_engine"] = independent_comparison.get("independent_engine", False)
+                    comparison["independent_engines"] = independent_comparison
                     report["stages"]["independent_verification"] = comparison
-                    if comparison["verdict"] == "fixed":
+                    if comparison["verdict"] == "fixed" and independent_comparison["verdict"] == "pass":
                         report["status"] = "ready_for_human_approval"
                     else:
                         report["status"] = "verification_blocked"
@@ -207,7 +216,6 @@ def run_unified_workflow(archive: bytes, dependencies: list[dict], finding_index
 
 
 class ApprovalRequest(BaseModel):
-    approver: str = Field(min_length=2, max_length=200)
     decision: str = Field(pattern="^APPROVE FOR DEPLOYMENT$")
 
 
@@ -217,9 +225,10 @@ async def workflow_run(
     finding_index: int = Form(0, ge=0),
     dependencies_json: str = Form("[]"),
     zap_target: str | None = Form(None),
-    x_api_key: str | None = Header(default=None),
+    authorization: str | None = Header(default=None),
 ):
-    _authorize(x_api_key)
+    actor = current_user(authorization)
+    require_roles(actor, "maker", "admin")
     if not source_zip.filename or not source_zip.filename.lower().endswith(".zip"):
         raise HTTPException(400, "Upload a source-code ZIP archive")
     archive = await source_zip.read(settings.max_upload_mb * 1024 * 1024 + 1)
@@ -230,21 +239,45 @@ async def workflow_run(
         for item in dependencies:
             if not isinstance(item, dict) or any(not str(item.get(k, "")).strip() for k in ("name", "version", "ecosystem")):
                 raise ValueError("Each dependency requires name, version, and ecosystem")
-        return run_unified_workflow(archive, dependencies, finding_index, zap_target)
+        return run_unified_workflow(archive, dependencies, finding_index, actor, zap_target)
     except (ScannerError, PatchDraftError, PatchError, OSVError, ZapError, ValueError, ScopeError, RuntimeError) as exc:
         raise HTTPException(422, str(exc)) from exc
 
 
 @router.get("/workflow/{workflow_id}/report")
-def workflow_report(workflow_id: str, x_api_key: str | None = Header(default=None)):
-    _authorize(x_api_key)
+def workflow_report(workflow_id: str, authorization: str | None = Header(default=None)):
+    current_user(authorization)
     return _load_report(workflow_id)
 
 
-@router.post("/workflow/{workflow_id}/approve")
-def workflow_approve(workflow_id: str, request: ApprovalRequest, x_api_key: str | None = Header(default=None)):
-    _authorize(x_api_key)
+@router.get("/workflow/{workflow_id}/report/signed")
+def workflow_report_signed(workflow_id: str, authorization: str | None = Header(default=None)):
+    current_user(authorization)
     report = _load_report(workflow_id)
+    events_path = Path(settings.audit_dir) / "events.jsonl"
+    if events_path.is_file():
+        events = []
+        for line in events_path.read_text(encoding="utf-8").splitlines():
+            try:
+                event = json.loads(line)
+                if (event.get("payload") or {}).get("workflow_id") == workflow_id:
+                    events.append(event)
+            except json.JSONDecodeError:
+                continue
+        report["audit_events"] = events
+    else:
+        report["audit_events"] = []
+    return signed_envelope(report)
+
+
+@router.post("/workflow/{workflow_id}/approve")
+def workflow_approve(workflow_id: str, request: ApprovalRequest, authorization: str | None = Header(default=None)):
+    checker = current_user(authorization)
+    require_roles(checker, "approver", "admin")
+    report = _load_report(workflow_id)
+    maker_id = (report.get("created_by") or {}).get("user_id")
+    if maker_id and maker_id == checker["user_id"]:
+        raise HTTPException(403, "Maker-checker separation: the workflow creator cannot approve their own workflow")
     if report.get("status") != "ready_for_human_approval":
         raise HTTPException(409, "Approval blocked: workflow has not passed testing and verification")
     if report.get("human_approval", {}).get("approved"):
@@ -252,7 +285,8 @@ def workflow_approve(workflow_id: str, request: ApprovalRequest, x_api_key: str 
     approval = {
         "required": True,
         "approved": True,
-        "approver": request.approver,
+        "approver": checker["username"],
+        "approver_user_id": checker["user_id"],
         "approved_at_utc": datetime.now(timezone.utc).isoformat(),
         "decision": request.decision,
         "deployment_performed": False,
@@ -263,7 +297,7 @@ def workflow_approve(workflow_id: str, request: ApprovalRequest, x_api_key: str 
     report["updated_at_utc"] = approval["approved_at_utc"]
     _save_report(report)
     record_event("human_deployment_approval_recorded", {
-        "workflow_id": workflow_id, "approver": request.approver,
+        "workflow_id": workflow_id, "approver": checker["username"], "approver_user_id": checker["user_id"],
         "patch_sha256": report["stages"]["propose_fix"]["patch_sha256"],
         "deployment_performed": False,
     }, settings.audit_dir)

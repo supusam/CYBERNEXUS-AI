@@ -18,6 +18,7 @@ from .security import ScopeError, require_safe_archive_path
 from .verify import compare_findings
 from .zap import ZapError, run_zap_baseline
 from .workflow import router as workflow_router
+from .auth import router as auth_router
 
 settings = get_settings()
 app = FastAPI(title="CYBERNEXUS AI", version="1.0.0", description="Defensive security analysis and controlled remediation verification")
@@ -190,4 +191,5 @@ def audit_events(limit: int = 100, x_api_key: str | None = Header(default=None))
     return {"events": [json.loads(line) for line in lines]}
 
 
+app.include_router(auth_router)
 app.include_router(workflow_router)

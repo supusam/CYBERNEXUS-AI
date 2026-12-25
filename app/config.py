@@ -6,6 +6,11 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
     app_env: str = "development"
     api_token: str = ""
+    auth_secret: str = ""
+    auth_token_ttl_seconds: int = Field(default=3600, ge=300, le=86400)
+    bootstrap_admin_username: str = ""
+    bootstrap_admin_password: str = ""
+    report_signing_private_key_path: str = ""
     audit_dir: str = "./data/audit"
     max_upload_mb: int = Field(default=25, ge=1, le=250)
     max_files: int = Field(default=5000, ge=1, le=20000)
