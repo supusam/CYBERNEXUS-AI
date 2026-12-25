@@ -252,7 +252,8 @@ def workflow_approve(workflow_id: str, request: ApprovalRequest, x_api_key: str 
     approval = {
         "required": True,
         "approved": True,
-        "approver": request.approver,
+        "approver": checker["username"],
+        "approver_user_id": checker["user_id"],
         "approved_at_utc": datetime.now(timezone.utc).isoformat(),
         "decision": request.decision,
         "deployment_performed": False,
@@ -263,7 +264,7 @@ def workflow_approve(workflow_id: str, request: ApprovalRequest, x_api_key: str 
     report["updated_at_utc"] = approval["approved_at_utc"]
     _save_report(report)
     record_event("human_deployment_approval_recorded", {
-        "workflow_id": workflow_id, "approver": request.approver,
+        "workflow_id": workflow_id, "approver": checker["username"], "approver_user_id": checker["user_id"],
         "patch_sha256": report["stages"]["propose_fix"]["patch_sha256"],
         "deployment_performed": False,
     }, settings.audit_dir)
