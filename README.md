@@ -15,7 +15,7 @@ CYBERNEXUS AI is a self-hostable FastAPI platform for authorized security analys
 7. A separate authenticated approver must approve the workflow. The creator cannot approve their own workflow. Approval records a decision only; deployment remains external and manual.
 8. Reports can be exported with an Ed25519 digital signature.
 
-**Independent verification scope:** Bandit and Trivy are distinct engines from Semgrep. Bandit applies to Python files; Trivy is optional and must be installed separately. A verification `pass` means no new findings from the same independent engine(s) across baseline and patched workspaces; it does not prove the code is vulnerability-free. Existing findings remain visible in the report and require review.
+**Independent verification scope:** Bandit and Trivy are distinct engines from Semgrep. Bandit applies to Python files; Trivy is optional and must be installed separately. Semgrep plus at least one of Bandit or Trivy is required for a multi-engine pass. A verification `pass` means no new findings from the same independent engine(s) across baseline and patched workspaces; it does not prove the code is vulnerability-free. Existing findings remain visible in the report and require review.
 
 ## Authentication and maker/checker setup
 
