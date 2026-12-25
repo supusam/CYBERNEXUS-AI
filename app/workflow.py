@@ -253,7 +253,21 @@ def workflow_report(workflow_id: str, authorization: str | None = Header(default
 @router.get("/workflow/{workflow_id}/report/signed")
 def workflow_report_signed(workflow_id: str, authorization: str | None = Header(default=None)):
     current_user(authorization)
-    return signed_envelope(_load_report(workflow_id))
+    report = _load_report(workflow_id)
+    events_path = Path(settings.audit_dir) / "events.jsonl"
+    if events_path.is_file():
+        events = []
+        for line in events_path.read_text(encoding="utf-8").splitlines():
+            try:
+                event = json.loads(line)
+                if (event.get("payload") or {}).get("workflow_id") == workflow_id:
+                    events.append(event)
+            except json.JSONDecodeError:
+                continue
+        report["audit_events"] = events
+    else:
+        report["audit_events"] = []
+    return signed_envelope(report)
 
 
 @router.post("/workflow/{workflow_id}/approve")
