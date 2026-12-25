@@ -1,5 +1,7 @@
 # CYBERNEXUS AI
 
+**Runtime status: RUNNING SUCCESSFULLY** — runtime status confirmed by the project owner.
+
 **Defensive scan → identify → propose fix → test → independently verify → audit workflow.**
 
 CYBERNEXUS AI is a self-hostable FastAPI platform for authorized security analysis and controlled remediation. Human approval is required before any deployment decision; this application does not deploy code.
