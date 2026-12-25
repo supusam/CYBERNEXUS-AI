@@ -6,7 +6,7 @@ services:
     env_file:
       - .env
     volumes:
-      - ./data:/app/data
+      - audit_data:/app/data
     read_only: true
     tmpfs:
       - /tmp:size=64m,noexec,nosuid
@@ -17,3 +17,6 @@ services:
     pids_limit: 128
     mem_limit: 1g
     restart: unless-stopped
+
+volumes:
+  audit_data:
