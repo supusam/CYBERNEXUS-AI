@@ -13,7 +13,7 @@ from fastapi import APIRouter, File, Form, Header, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 
 from .ai_patch import PatchDraftError, draft_patch
-from .audit import record_event
+from .audit import record_event, verify_audit_chain
 from .config import get_settings
 from .osv import OSVError, query_osv
 from .patching import PatchError, test_patch_in_docker
@@ -255,20 +255,18 @@ def workflow_report_signed(workflow_id: str, authorization: str | None = Header(
     current_user(authorization)
     report = _load_report(workflow_id)
     events_path = Path(settings.audit_dir) / "events.jsonl"
+    events = []
     if events_path.is_file():
-        events = []
-        for line in events_path.read_text(encoding="utf-8").splitlines():
+        for line_number, line in enumerate(events_path.read_text(encoding="utf-8").splitlines(), start=1):
             try:
-                event = json.loads(line)
-                if (event.get("payload") or {}).get("workflow_id") == workflow_id:
-                    events.append(event)
-            except json.JSONDecodeError:
-                continue
-        report["audit_events"] = events
-    else:
-        report["audit_events"] = []
+                events.append(json.loads(line))
+            except json.JSONDecodeError as exc:
+                raise HTTPException(409, f"Audit log is malformed at line {line_number}") from exc
+    integrity = verify_audit_chain(events)
+    if not integrity["valid"]:
+        raise HTTPException(409, "Audit chain integrity verification failed; report will not be signed")
+    report["audit_chain"] = {"integrity": integrity, "events": events}
     return signed_envelope(report)
-
 
 @router.post("/workflow/{workflow_id}/approve")
 def workflow_approve(workflow_id: str, request: ApprovalRequest, authorization: str | None = Header(default=None)):
@@ -276,7 +274,9 @@ def workflow_approve(workflow_id: str, request: ApprovalRequest, authorization: 
     require_roles(checker, "approver", "admin")
     report = _load_report(workflow_id)
     maker_id = (report.get("created_by") or {}).get("user_id")
-    if maker_id and maker_id == checker["user_id"]:
+    if not maker_id:
+        raise HTTPException(409, "Approval blocked: workflow has no recorded maker identity")
+    if maker_id == checker["user_id"]:
         raise HTTPException(403, "Maker-checker separation: the workflow creator cannot approve their own workflow")
     if report.get("status") != "ready_for_human_approval":
         raise HTTPException(409, "Approval blocked: workflow has not passed testing and verification")
